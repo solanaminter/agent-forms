@@ -55,7 +55,7 @@ python3 run_experiments.py
 ```
 
 No network, no API calls, no cost. Seeded RNG everywhere (≥20 seeds per
-condition). Runtime is minutes. Results land in `experiments/results/*.csv`;
+condition). Runtime is ~15 seconds. Results land in `experiments/results/*.csv`;
 one PNG figure per experiment (error bars = std across seeds) in
 `experiments/figures/`; the quantitative write-up in `experiments/RESULTS.md`.
 
