@@ -76,6 +76,12 @@ class Landscape:
 # T1 -- Discovery
 # ---------------------------------------------------------------------------
 
+def _dists(pts: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Euclidean distance from x to each row of pts (vectorized norm)."""
+    d = pts - x
+    return np.sqrt((d * d).sum(1))
+
+
 def _propose(role: str, a: Agent, best_x: np.ndarray, quad_best: np.ndarray,
              shared_noise: np.ndarray, rng: np.random.Generator,
              domain_half: Optional[int], conformity_eff: float) -> np.ndarray:
@@ -125,10 +131,16 @@ def run_t1(team: Sequence[Agent], seed: int, rounds: int = 40, budget: int = 12,
     best_x = np.array([0.5, 0.5])
     best_v = float(land.value(best_x)[0])
     quad_best = np.tile(best_x, (4, 1)).copy()
-    evaluated: List[np.ndarray] = [best_x.copy()]
+    # Preallocated buffer of evaluated points (at most `budget` per round), so
+    # duplicate/novelty checks are one vectorized distance pass, not a Python
+    # loop of np.linalg.norm calls.
+    evaluated = np.empty((1 + rounds * budget, 2))
+    evaluated[0] = best_x
+    n_eval = 1
     eval_vals: List[float] = [best_v]
     discards: List[np.ndarray] = []     # dominated candidates (Healer pool)
-    neg_regions: List[np.ndarray] = []  # Healer-shared negative results
+    neg_regions = np.empty((12, 2))     # Healer-shared negative results
+    n_neg = 0
     novelties: List[float] = []         # novelty of every evaluated candidate
     top_nov: List[float] = []           # (novelty, value) tracked below
     top_records: List[tuple] = []
@@ -161,14 +173,14 @@ def run_t1(team: Sequence[Agent], seed: int, rounds: int = 40, budget: int = 12,
                 if a.role == "Healer" and r % 3 == 0 and discards:
                     # Reintroduce the discarded candidate farthest from best
                     # (diversity preservation).
-                    d = np.array([np.linalg.norm(d - best_x) for d in discards])
+                    d = _dists(np.asarray(discards), best_x)
                     x = discards[int(np.argmax(d))].copy()
                 else:
                     x = _propose(a.role, a, best_x, quad_best[a.quadrant],
                                  shared[a.role], rng, domain_half, conf_eff)
                 # Healer-shared negative results: avoid known-bad regions.
                 for _try in range(3):
-                    if any(np.linalg.norm(x - z) < 0.06 for z in neg_regions):
+                    if n_neg and (_dists(neg_regions[:n_neg], x) < 0.06).any():
                         x = np.clip(best_x + 0.10 * rng.normal(size=2), 0, 1)
                     else:
                         break
@@ -182,7 +194,7 @@ def run_t1(team: Sequence[Agent], seed: int, rounds: int = 40, budget: int = 12,
         analysts = [a for a in active if a.role == "Analyst"]
         kept = []
         for a, x in proposals:
-            dup = any(np.linalg.norm(x - e) < 0.005 for e in evaluated)
+            dup = bool((_dists(evaluated[:n_eval], x) < 0.005).any())
             if dup and analysts and rng.random() < np.mean(
                     [gate_prob(an, shares, n) for an in analysts]):
                 a.contribution += 0.0  # budget saved, no direct credit
@@ -202,10 +214,11 @@ def run_t1(team: Sequence[Agent], seed: int, rounds: int = 40, budget: int = 12,
 
         prev_best = best_v
         for a, x in kept:
-            nov = min(np.linalg.norm(x - e) for e in evaluated)
+            nov = _dists(evaluated[:n_eval], x).min()
             novelties.append(nov)
             v = float(land.value(x)[0] + rng.normal(0, eval_noise))
-            evaluated.append(x.copy())
+            evaluated[n_eval] = x
+            n_eval += 1
             eval_vals.append(v)
             top_records.append((nov, v))
             if v > best_v:
@@ -217,10 +230,11 @@ def run_t1(team: Sequence[Agent], seed: int, rounds: int = 40, budget: int = 12,
                     quad_best[a.quadrant] = x.copy()
             elif v < best_v - 0.25:
                 discards.append(x.copy())
-                if a.role == "Healer" and len(neg_regions) < 12:
+                if a.role == "Healer" and n_neg < 12:
                     # Healers share negative results (Edmondson 1999 analog:
                     # reported errors become learnable).
-                    neg_regions.append(x.copy())
+                    neg_regions[n_neg] = x
+                    n_neg += 1
                     a.contribution += 0.01
 
     top_records.sort(key=lambda t: t[1], reverse=True)
@@ -233,7 +247,7 @@ def run_t1(team: Sequence[Agent], seed: int, rounds: int = 40, budget: int = 12,
         "best_frac": best_v / opt,
         "novelty_best": novelty_best,
         "novelty_top20": novelty_top20,
-        "evals_used": len(evaluated),
+        "evals_used": n_eval,
         "contrib_shares": shares,
         "n": len([a for a in team if a.active]),
     }
